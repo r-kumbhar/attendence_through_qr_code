@@ -175,6 +175,10 @@ def create_ssl_context():
         return None
 
 
+# Create app instance for gunicorn (production deployment)
+app = create_app(os.getenv('FLASK_ENV', 'production'))
+
+
 if __name__ == '__main__':
     app = create_app()
     
