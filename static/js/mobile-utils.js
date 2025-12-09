@@ -56,8 +56,8 @@ function showInstallPromotion() {
         bottom: 0;
         left: 0;
         right: 0;
-        background: #2563eb;
-        color: white;
+        background: #B8A8D9;
+        color: #6B5B8A;
         padding: 1rem;
         display: flex;
         justify-content: space-between;
@@ -74,7 +74,7 @@ function showInstallPromotion() {
         </div>
         <button id="installBtn" style="
             background: white;
-            color: #2563eb;
+            color: #6B5B8A;
             border: none;
             padding: 0.75rem 1.5rem;
             border-radius: 6px;
@@ -405,7 +405,7 @@ function showAlert(targetElementId, message, type = 'info', preserveContent = fa
                 success: { bg: '#d1fae5', color: '#065f46', border: '#10b981' },
                 error: { bg: '#fee2e2', color: '#991b1b', border: '#ef4444' },
                 warning: { bg: '#fef3c7', color: '#92400e', border: '#f59e0b' },
-                info: { bg: '#dbeafe', color: '#1e40af', border: '#3b82f6' }
+                info: { bg: '#DCD6F7', color: '#6B5B8A', border: '#B8A8D9' }
             };
             
             alertDiv.style.background = colors[type].bg;
@@ -461,7 +461,7 @@ function showAlert(targetElementId, message, type = 'info', preserveContent = fa
         success: { bg: '#10b981', color: 'white' },
         error: { bg: '#ef4444', color: 'white' },
         warning: { bg: '#f59e0b', color: 'white' },
-        info: { bg: '#2563eb', color: 'white' }
+        info: { bg: '#B8A8D9', color: '#6B5B8A' }
     };
     
     alertDiv.style.background = colors[type].bg;

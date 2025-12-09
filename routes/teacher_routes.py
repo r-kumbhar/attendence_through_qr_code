@@ -2,7 +2,7 @@ from flask import Blueprint, request, jsonify
 from models import db, Teacher, Session, Attendance, Student, LessonPlan, WiFiNetwork
 from utils.auth import verify_password, generate_token, token_required
 from datetime import datetime, date, time
-from sqlalchemy import func
+from sqlalchemy import func, text
 
 teacher_bp = Blueprint('teacher', __name__)
 
@@ -13,16 +13,49 @@ def login_teacher():
     try:
         data = request.get_json()
         
+        if not data:
+            return jsonify({'error': 'No data provided'}), 400
+        
         email = data.get('email')
         password = data.get('password')
         
         if not email or not password:
             return jsonify({'error': 'Email and password are required'}), 400
         
-        # Find teacher
-        teacher = Teacher.query.filter_by(email=email).first()
+        # Test database connection first
+        try:
+            db.session.execute(text('SELECT 1'))
+        except Exception as db_error:
+            import traceback
+            print(f"Database connection error: {str(db_error)}")
+            print(traceback.format_exc())
+            return jsonify({
+                'error': 'Database connection failed',
+                'details': 'The server cannot connect to the database. Please check if the database server is running and accessible.',
+                'technical': str(db_error)
+            }), 503
         
-        if not teacher or not verify_password(password, teacher.password_hash):
+        # Find teacher
+        try:
+            teacher = Teacher.query.filter_by(email=email).first()
+        except Exception as query_error:
+            import traceback
+            print(f"Database query error: {str(query_error)}")
+            print(traceback.format_exc())
+            return jsonify({
+                'error': 'Database query failed',
+                'details': 'The server encountered an error while querying the database.',
+                'technical': str(query_error)
+            }), 503
+        
+        if not teacher:
+            return jsonify({'error': 'Invalid email or password'}), 401
+        
+        if not teacher.password_hash:
+            return jsonify({'error': 'Account error: No password set'}), 401
+        
+        # Verify password
+        if not verify_password(password, teacher.password_hash):
             return jsonify({'error': 'Invalid email or password'}), 401
         
         # Generate token
@@ -35,6 +68,9 @@ def login_teacher():
         }), 200
         
     except Exception as e:
+        import traceback
+        print(f"Teacher login error: {str(e)}")
+        print(traceback.format_exc())
         return jsonify({'error': f'Login failed: {str(e)}'}), 500
 
 
@@ -204,12 +240,12 @@ def get_teacher_dashboard_stats(current_user):
                 'attendance_rate': round(attendance_rate, 2)
             })
         
-        # Get recent sessions
+        # Get recent sessions (ordered by creation time desc to get most recent first)
         recent_sessions = Session.query.filter_by(
             teacher_id=teacher_id
         ).order_by(
-            Session.session_date.desc()
-        ).limit(5).all()
+            Session.id.desc()
+        ).limit(10).all()
         
         recent_sessions_data = [session.to_dict() for session in recent_sessions]
         
@@ -348,4 +384,343 @@ def get_wifi_networks_by_branch(current_user, branch):
         
     except Exception as e:
         return jsonify({'error': f'Failed to fetch WiFi networks: {str(e)}'}), 500
+
+
+@teacher_bp.route('/analytics', methods=['GET'])
+@token_required('teacher')
+def get_teacher_analytics(current_user):
+    """Get advanced analytics data for teacher"""
+    try:
+        teacher_id = current_user['user_id']
+        
+        # Get all sessions for teacher
+        sessions = Session.query.filter_by(teacher_id=teacher_id).order_by(
+            Session.session_date.desc()
+        ).all()
+        
+        if not sessions:
+            return jsonify({
+                'total_sessions': 0,
+                'total_students': 0,
+                'average_attendance': 0,
+                'trends': [],
+                'subject_comparison': [],
+                'weekly_trend': [],
+                'monthly_trend': [],
+                'low_attendance_students': []
+            }), 200
+        
+        # Calculate trends
+        trends = []
+        for session in sessions:
+            attendance_pct = 0
+            if session.total_students and session.total_students > 0:
+                attendance_pct = (session.present_count / session.total_students) * 100
+            
+            trends.append({
+                'date': session.session_date.isoformat() if session.session_date else None,
+                'attendance': round(attendance_pct, 2),
+                'subject': session.subject
+            })
+        
+        # Sort trends by date
+        trends.sort(key=lambda x: x['date'] if x['date'] else '')
+        
+        # Subject comparison
+        subject_map = {}
+        for session in sessions:
+            if session.subject not in subject_map:
+                subject_map[session.subject] = {
+                    'total': 0,
+                    'present': 0,
+                    'sessions': 0
+                }
+            subject_map[session.subject]['total'] += session.total_students or 0
+            subject_map[session.subject]['present'] += session.present_count or 0
+            subject_map[session.subject]['sessions'] += 1
+        
+        subject_comparison = []
+        for subject, data in subject_map.items():
+            attendance_pct = 0
+            if data['total'] > 0:
+                attendance_pct = (data['present'] / data['total']) * 100
+            
+            subject_comparison.append({
+                'subject': subject,
+                'attendance': round(attendance_pct, 2),
+                'sessions': data['sessions']
+            })
+        
+        # Weekly trend (last 4 weeks)
+        weekly_trend = calculate_weekly_trend(sessions)
+        
+        # Monthly trend
+        monthly_trend = calculate_monthly_trend(sessions)
+        
+        # Average attendance
+        total_attendance = sum(
+            (s.present_count / s.total_students * 100) if s.total_students and s.total_students > 0 else 0
+            for s in sessions
+        )
+        average_attendance = round(total_attendance / len(sessions), 2) if sessions else 0
+        
+        # Get low attendance students (students with attendance < 75%)
+        low_attendance_students = get_low_attendance_students(teacher_id, sessions)
+        
+        return jsonify({
+            'total_sessions': len(sessions),
+            'total_students': sessions[0].total_students if sessions else 0,
+            'average_attendance': average_attendance,
+            'trends': trends,
+            'subject_comparison': subject_comparison,
+            'weekly_trend': weekly_trend,
+            'monthly_trend': monthly_trend,
+            'low_attendance_students': low_attendance_students
+        }), 200
+        
+    except Exception as e:
+        import traceback
+        print(f"Error in get_teacher_analytics: {str(e)}")
+        print(traceback.format_exc())
+        return jsonify({'error': f'Failed to fetch analytics: {str(e)}'}), 500
+
+
+def calculate_weekly_trend(sessions):
+    """Calculate weekly attendance trend"""
+    from collections import defaultdict
+    
+    weeks = defaultdict(lambda: {'total': 0, 'present': 0})
+    
+    for session in sessions:
+        if not session.session_date:
+            continue
+        
+        date = session.session_date
+        # Get ISO week number
+        year, week, _ = date.isocalendar()
+        week_key = f"{year}-W{week:02d}"
+        
+        weeks[week_key]['total'] += session.total_students or 0
+        weeks[week_key]['present'] += session.present_count or 0
+    
+    # Get last 4 weeks
+    sorted_weeks = sorted(weeks.keys())[-4:]
+    
+    weekly_trend = []
+    for week_key in sorted_weeks:
+        data = weeks[week_key]
+        attendance_pct = 0
+        if data['total'] > 0:
+            attendance_pct = (data['present'] / data['total']) * 100
+        
+        weekly_trend.append({
+            'week': week_key,
+            'attendance': round(attendance_pct, 2)
+        })
+    
+    return weekly_trend
+
+
+def calculate_monthly_trend(sessions):
+    """Calculate monthly attendance trend"""
+    from collections import defaultdict
+    
+    months = defaultdict(lambda: {'total': 0, 'present': 0})
+    
+    for session in sessions:
+        if not session.session_date:
+            continue
+        
+        date = session.session_date
+        month_key = f"{date.year}-{date.month:02d}"
+        
+        months[month_key]['total'] += session.total_students or 0
+        months[month_key]['present'] += session.present_count or 0
+    
+    # Sort by month
+    sorted_months = sorted(months.keys())
+    
+    monthly_trend = []
+    for month_key in sorted_months:
+        data = months[month_key]
+        attendance_pct = 0
+        if data['total'] > 0:
+            attendance_pct = (data['present'] / data['total']) * 100
+        
+        monthly_trend.append({
+            'month': month_key,
+            'attendance': round(attendance_pct, 2)
+        })
+    
+    return monthly_trend
+
+
+def get_low_attendance_students(teacher_id, sessions):
+    """Get students with low attendance (< 75%)"""
+    try:
+        # Get all unique students from sessions
+        student_ids = set()
+        session_ids = [s.id for s in sessions]
+        
+        if not session_ids:
+            return []
+        
+        # Get all attendance records for these sessions
+        attendance_records = Attendance.query.filter(
+            Attendance.session_id.in_(session_ids)
+        ).all()
+        
+        # Calculate attendance per student
+        student_attendance = {}
+        for att in attendance_records:
+            student_id = att.student_id
+            if student_id not in student_attendance:
+                student_attendance[student_id] = {'present': 0, 'total': 0}
+            
+            student_attendance[student_id]['total'] += 1
+            if att.status == 'Present':
+                student_attendance[student_id]['present'] += 1
+        
+        # Filter students with < 75% attendance
+        low_attendance = []
+        for student_id, data in student_attendance.items():
+            if data['total'] > 0:
+                attendance_pct = (data['present'] / data['total']) * 100
+                if attendance_pct < 75:
+                    # Get student details
+                    student = Student.query.get(student_id)
+                    if student:
+                        low_attendance.append({
+                            'student_id': student.student_id,
+                            'name': student.full_name,
+                            'attendance': round(attendance_pct, 2),
+                            'present': data['present'],
+                            'total': data['total']
+                        })
+        
+        # Sort by attendance (lowest first)
+        low_attendance.sort(key=lambda x: x['attendance'])
+        
+        return low_attendance[:20]  # Return top 20
+        
+    except Exception as e:
+        import traceback
+        print(f"Error in get_low_attendance_students: {str(e)}")
+        print(traceback.format_exc())
+        return []
+
+
+@teacher_bp.route('/reports', methods=['GET'])
+@token_required('teacher')
+def generate_teacher_report(current_user):
+    """Generate attendance report for teacher"""
+    try:
+        teacher_id = current_user['user_id']
+        
+        # Get query parameters
+        report_type = request.args.get('type', 'weekly')  # weekly, monthly, custom, subject
+        format_type = request.args.get('format', 'json')  # json, csv, pdf
+        start_date = request.args.get('start_date')
+        end_date = request.args.get('end_date')
+        subject = request.args.get('subject')
+        
+        # Build query
+        query = Session.query.filter_by(teacher_id=teacher_id)
+        
+        # Apply date filters based on report type
+        if report_type == 'weekly':
+            # Last 7 days
+            from datetime import timedelta
+            end = date.today()
+            start = end - timedelta(days=7)
+            query = query.filter(Session.session_date >= start, Session.session_date <= end)
+        elif report_type == 'monthly':
+            # Last 30 days
+            from datetime import timedelta
+            end = date.today()
+            start = end - timedelta(days=30)
+            query = query.filter(Session.session_date >= start, Session.session_date <= end)
+        elif report_type == 'custom' and start_date and end_date:
+            try:
+                start = datetime.strptime(start_date, '%Y-%m-%d').date()
+                end = datetime.strptime(end_date, '%Y-%m-%d').date()
+                query = query.filter(Session.session_date >= start, Session.session_date <= end)
+            except ValueError:
+                return jsonify({'error': 'Invalid date format. Use YYYY-MM-DD'}), 400
+        
+        # Apply subject filter if provided
+        if subject:
+            query = query.filter_by(subject=subject)
+        
+        # Get sessions
+        sessions = query.order_by(Session.session_date.desc()).all()
+        
+        # Build report data
+        report_data = {
+            'generated_at': datetime.now().isoformat(),
+            'report_type': report_type,
+            'period': f"{start_date} to {end_date}" if (start_date and end_date) else report_type,
+            'summary': {
+                'total_sessions': len(sessions),
+                'total_students': sessions[0].total_students if sessions else 0,
+                'total_present': sum(s.present_count or 0 for s in sessions),
+                'total_absent': sum((s.total_students or 0) - (s.present_count or 0) for s in sessions),
+                'average_attendance': 0
+            },
+            'sessions': []
+        }
+        
+        # Calculate average attendance
+        if sessions:
+            total_attendance = sum(
+                (s.present_count / s.total_students * 100) if s.total_students and s.total_students > 0 else 0
+                for s in sessions
+            )
+            report_data['summary']['average_attendance'] = round(total_attendance / len(sessions), 2)
+        
+        # Add session details
+        for session in sessions:
+            attendance_pct = 0
+            if session.total_students and session.total_students > 0:
+                attendance_pct = (session.present_count / session.total_students) * 100
+            
+            report_data['sessions'].append({
+                'session_id': session.session_id,
+                'subject': session.subject,
+                'branch': session.branch,
+                'semester': session.semester,
+                'division': session.division,
+                'date': session.session_date.isoformat() if session.session_date else None,
+                'present': session.present_count or 0,
+                'absent': (session.total_students or 0) - (session.present_count or 0),
+                'total': session.total_students or 0,
+                'attendance_percentage': round(attendance_pct, 2)
+            })
+        
+        # Return based on format
+        if format_type == 'csv':
+            # Generate CSV
+            csv_lines = ['Session ID,Subject,Branch,Semester,Division,Date,Present,Absent,Total,Attendance %']
+            for s in report_data['sessions']:
+                csv_lines.append(
+                    f"{s['session_id']},{s['subject']},{s['branch']},{s['semester']},"
+                    f"{s['division'] or 'N/A'},{s['date']},{s['present']},{s['absent']},"
+                    f"{s['total']},{s['attendance_percentage']}%"
+                )
+            
+            from flask import Response
+            return Response(
+                '\n'.join(csv_lines),
+                mimetype='text/csv',
+                headers={'Content-Disposition': f'attachment; filename=attendance-report-{date.today().isoformat()}.csv'}
+            )
+        else:
+            # Return JSON
+            return jsonify(report_data), 200
+        
+    except Exception as e:
+        import traceback
+        print(f"Error in generate_teacher_report: {str(e)}")
+        print(traceback.format_exc())
+        return jsonify({'error': f'Failed to generate report: {str(e)}'}), 500
 

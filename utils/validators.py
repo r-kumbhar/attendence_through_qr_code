@@ -83,6 +83,9 @@ def validate_registration_data(data, user_type):
         if not data.get('semester'):
             errors.append("Semester is required")
         
+        if not data.get('division'):
+            errors.append("Division is required")
+        
         if not data.get('year'):
             errors.append("Year is required")
     
